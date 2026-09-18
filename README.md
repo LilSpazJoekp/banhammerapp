@@ -111,9 +111,15 @@ If you have any feedback or suggestions for BanHammer, file a bug report or feat
 
 ## Changes
 
+###
+
+### 1.3.6
+
+- Add install/upgrade handler to cancel orphaned scheduled jobs when the app is updated or installed.
+
 ### 1.3.5
 
-- Fix issue when unable to load subreddit settings from wiki. Hold over until global redis is enabled.
+- Fixed a bug when unable to load subreddit settings from wiki. Hold over until global redis is enabled.
 
 ### 1.3.2
 
@@ -122,8 +128,8 @@ If you have any feedback or suggestions for BanHammer, file a bug report or feat
 
 ### 1.3.1
 
-- Fixed a bug where incorrect capitalization of subreddit names in allow/deny lists would cause bans or mod notes to not be
-  applied.
+- Fixed a bug where incorrect capitalization of subreddit names in allow/deny lists would cause bans or mod notes to not
+  be applied.
 - Added error messages when a ban or mod note fails to be applied.
 
 ### 1.3.0
@@ -151,7 +157,7 @@ If you have any feedback or suggestions for BanHammer, file a bug report or feat
 
 ### 1.1.0
 
-- Added ability for adding mod notes to users.
+- Added the ability to add mod notes to users.
 
 ### 1.0.3
 

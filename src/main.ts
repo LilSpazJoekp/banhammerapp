@@ -1,4 +1,4 @@
-import {ModAction} from "@devvit/protos";
+import {AppInstall, AppUpgrade, ModAction} from "@devvit/protos";
 import {
     Comment,
     Context,
@@ -38,6 +38,14 @@ Devvit.configure({
     redditAPI: true,
     redis: true,
 });
+
+Devvit.addSchedulerJob({name: "placeholder", onRun: async () => {}})
+
+Devvit.addTrigger({
+    events: ["AppInstall", "AppUpgrade"],
+    onEvent: onAppInstallEventHandler,
+});
+
 
 Devvit.addSettings([
     {
@@ -754,6 +762,14 @@ async function onModActionEventHandler(
         },
         subreddit,
     );
+}
+
+async function onAppInstallEventHandler(event: AppInstall | AppUpgrade, context: TriggerContext) {
+    const jobs = await context.scheduler.listJobs()
+    for (const job of jobs) {
+        await context.scheduler.cancelJob(job.id);
+        console.log(`Cancelled job: ${job.id}`);
+    }
 }
 
 // noinspection JSUnusedGlobalSymbols
