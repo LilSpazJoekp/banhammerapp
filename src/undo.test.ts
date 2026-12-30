@@ -20,6 +20,7 @@ vi.mock("@devvit/public-api", () => {
         SettingScope: {App: "app", Installation: "installation"},
         Devvit: {
             configure: () => {},
+            addSchedulerJob: () => {},
             addSettings: () => {},
             addTrigger: () => {},
             addMenuItem: (item: any) => {
