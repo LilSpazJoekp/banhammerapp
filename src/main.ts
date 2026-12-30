@@ -21,12 +21,28 @@ import {
     writeConfig,
     writeConfigToWikiPage,
 } from "./config.js";
+import {
+    deleteUndoRecord,
+    generateUndoForm,
+    loadUndoRecords,
+    NoteRecord,
+    saveUndoRecord,
+} from "./undo.js";
 
 
 enum BanHammerAction {
     Ban = "ban",
     ModNote = "modNote",
+    Unban = "unban",
+    DeleteModNote = "deleteModNote",
 }
+
+const ACTION_NAMES: Record<BanHammerAction, string> = {
+    [BanHammerAction.Ban]: "ban",
+    [BanHammerAction.ModNote]: "add mod note for",
+    [BanHammerAction.Unban]: "unban",
+    [BanHammerAction.DeleteModNote]: "delete mod note for",
+};
 
 type OtherSubredditCheckParams = {
     action: BanHammerAction
@@ -167,6 +183,18 @@ Devvit.addMenuItem({
 const banForm = Devvit.createForm(
     generateActionForm,
     banFormOnSubmitHandler,
+);
+
+Devvit.addMenuItem({
+    forUserType: "moderator",
+    label: "Undo BanHammer",
+    location: ["comment", "post"],
+    onPress: onUndoPressHandler,
+});
+
+const undoForm = Devvit.createForm(
+    generateUndoForm,
+    undoFormOnSubmitHandler,
 );
 
 async function onPressHandler(event: MenuItemOnPressEvent, context: Context) {
@@ -364,7 +392,7 @@ function validatedSetting(field: BanHammerSettingsKeys, display_name: string): {
 async function checkModPermissions(
     {action, context, otherSubreddit}: OtherSubredditCheckParams,
 ): Promise<boolean> {
-    let actionName = action === BanHammerAction.Ban ? "ban" : "add mod note for";
+    let actionName = ACTION_NAMES[action];
     console.log(`Checking mod permissions to ${actionName} for r/${otherSubreddit}`);
     const triggeringSubreddit = (
         await context.reddit.getCurrentSubreddit()
@@ -378,7 +406,7 @@ async function checkModPermissions(
     if (moderators.length < 1) {
         allowed = false;
     }
-    let permissions = await moderators[0].getModPermissionsForSubreddit(otherSubreddit);
+    let permissions = allowed ? await moderators[0].getModPermissionsForSubreddit(otherSubreddit) : [];
     if (allowed && !(
         permissions.includes("all") ||
         permissions.includes("access")
@@ -405,7 +433,7 @@ function containsSubreddit(subredditList: string[], currentSubredditName: string
 async function canActionInSubreddit(
     {action, context, otherSubreddit}: OtherSubredditCheckParams,
 ): Promise<(boolean | any)[]> {
-    let actionName = action === BanHammerAction.Ban ? "ban" : "add mod note";
+    let actionName = ACTION_NAMES[action];
     console.log(`Checking if app can ${actionName} in r/${otherSubreddit}`);
     const {reddit, subredditName} = context;
     let appUser = await reddit.getAppUser();
@@ -437,20 +465,21 @@ async function canActionInSubreddit(
         noteDenyList,
     } = await loadSubredditSettings(context, otherSubreddit);
     let allowed = false;
-    if (action === BanHammerAction.Ban) {
+    // Undoing an action follows the same allow/deny lists as the action itself.
+    if (action === BanHammerAction.Ban || action === BanHammerAction.Unban) {
         console.log(`Checking if app can ${actionName} in r/${otherSubreddit} from r/${currentSubredditName} with allow list ${subredditAllowList
         || "[]"} and deny list ${subredditDenyList || "[]"}`);
         allowed = enableAllowlist
             ? containsSubreddit(subredditAllowList, currentSubredditName)
             : !containsSubreddit(subredditDenyList, currentSubredditName);
-        reason = allowed ? "" : `Banning from r/${otherSubreddit} is not allowed from r/${currentSubredditName}`;
-    } else if (action === BanHammerAction.ModNote) {
+        reason = allowed ? "" : `${action === BanHammerAction.Ban ? "Banning" : "Unbanning"} from r/${otherSubreddit} is not allowed from r/${currentSubredditName}`;
+    } else if (action === BanHammerAction.ModNote || action === BanHammerAction.DeleteModNote) {
         console.log(`Checking if app can ${actionName} in r/${otherSubreddit} from r/${currentSubredditName} with allow list ${noteAllowList
         || "[]"} and deny list ${noteDenyList || "[]"}`);
         allowed = enableNoteAllowList
             ? containsSubreddit(noteAllowList, currentSubredditName)
             : !containsSubreddit(noteDenyList, currentSubredditName);
-        reason = allowed ? "" : `Adding mod notes in r/${otherSubreddit} is not allowed from r/${currentSubredditName}`;
+        reason = allowed ? "" : `${action === BanHammerAction.ModNote ? "Adding" : "Deleting"} mod notes in r/${otherSubreddit} is not allowed from r/${currentSubredditName}`;
     }
     return [allowed, reason];
 }
@@ -504,6 +533,7 @@ async function banInSubreddit(
     reason: string,
     targetUser: User | undefined,
     userMessage: string,
+    actionedAt: number,
 ): Promise<number> {
     const {reddit, ui} = context;
     if (await checkModPermissions({action: BanHammerAction.Ban, context, otherSubreddit: subreddit})) {
@@ -524,6 +554,12 @@ async function banInSubreddit(
                     username: targetUser?.username || "",
                 });
                 console.log(`Banned from r/${subreddit}`);
+                await saveUndoRecord(context, item.authorId, {
+                    type: "ban",
+                    subreddit,
+                    actionedAt,
+                    expiresAt: duration > 0 ? actionedAt + duration * 24 * 60 * 60 * 1000 : undefined,
+                });
                 return 1;
             } catch (e) {
                 console.error(`Error banning from r/${subreddit}: ${e}`);
@@ -553,6 +589,7 @@ async function addModNote(
     triggeringSubreddit: string,
     label: string,
     note: string,
+    actionedAt: number,
 ): Promise<number> {
     const {reddit, ui} = context;
     if (await checkModPermissions({action: BanHammerAction.ModNote, context, otherSubreddit})) {
@@ -565,7 +602,7 @@ async function addModNote(
         if (inRemoteSubreddit || canNote) {
             try {
                 console.log(`note: ${note}`);
-                await reddit.addModNote({
+                const createdNote = await reddit.addModNote({
                     label: label as UserNoteLabel,
                     note: replaceTokens(item, note + (
                         inRemoteSubreddit
@@ -577,6 +614,13 @@ async function addModNote(
                     redditId: inRemoteSubreddit ? item.id : undefined,
                 });
                 console.log(`Added mod note in r/${otherSubreddit}`);
+                await saveUndoRecord(context, item.authorId, {
+                    type: "note",
+                    subreddit: otherSubreddit,
+                    actionedAt,
+                    noteId: createdNote.id,
+                    label,
+                });
                 return 1;
             } catch (e) {
                 console.error(`Error adding mod note in r/${triggeringSubreddit}: ${e}`);
@@ -661,6 +705,7 @@ async function banFormOnSubmitHandler(event: FormOnSubmitEvent<JSONObject>, cont
                 [value, await resolveSubreddit(context, value)] as [string, string]
             )),
     ));
+    const actionedAt = Date.now();
     let subsNotedIn: number = 0;
     let subsBannedFrom: number = 0;
     let parentPost: Post = await reddit.getPostById(item instanceof Post ? item.id : item.postId);
@@ -681,6 +726,7 @@ async function banFormOnSubmitHandler(event: FormOnSubmitEvent<JSONObject>, cont
                         event.values.reason as string,
                         targetUser,
                         event.values.userMessage as string,
+                        actionedAt,
                     )))
         )
             .filter((banned) => banned > 0)
@@ -701,6 +747,7 @@ async function banFormOnSubmitHandler(event: FormOnSubmitEvent<JSONObject>, cont
                         triggeringSubreddit,
                         label,
                         event.values.note as string,
+                        actionedAt,
                     )))
         )
             .filter((noted) => noted > 0)
@@ -716,6 +763,198 @@ async function banFormOnSubmitHandler(event: FormOnSubmitEvent<JSONObject>, cont
             appearance: "success",
             text: `Added mod note in ${subsNotedIn} subreddit${subsNotedIn === 1 ? "" : "s"}`,
         });
+}
+
+async function getUndoTarget(context: Context, targetId: string, location: string): Promise<Comment | Post> {
+    return location === "comment"
+        ? await context.reddit.getCommentById(targetId)
+        : await context.reddit.getPostById(targetId);
+}
+
+async function onUndoPressHandler(event: MenuItemOnPressEvent, context: Context) {
+    const {reddit, redis, settings, ui, userId} = context;
+    // The author is read from the item, not looked up, so that suspended users can still be unbanned.
+    const item = await getUndoTarget(context, event.targetId, event.location);
+    if (!item.authorId) {
+        ui.showToast({
+            appearance: "neutral",
+            text: "This user's account has been deleted, so there is nothing to undo.",
+        });
+        return;
+    }
+    await redis.set(`${userId}_undo_context`, JSON.stringify(event));
+    const currentSubreddit = (
+        await reddit.getCurrentSubreddit()
+    ).name;
+    ui.showForm(
+        undoForm,
+        {
+            fallbackSubreddits: (
+                parseFormField(`${currentSubreddit}\n${await settings.get("otherSubreddits") || ""}`) as string[]
+            ).join("\n"),
+            records: await loadUndoRecords(redis, item.authorId),
+            username: item.authorName,
+        },
+    );
+}
+
+async function canUndoInSubreddit(
+    {action, context, otherSubreddit}: OtherSubredditCheckParams,
+    triggeringSubreddit: string,
+): Promise<boolean> {
+    if (!await checkModPermissions({action, context, otherSubreddit})) {
+        return false;
+    }
+    const [allowed, failureReason] = await canActionInSubreddit({action, context, otherSubreddit});
+    if (otherSubreddit === triggeringSubreddit || allowed) {
+        return true;
+    }
+    context.ui.showToast({
+        appearance: "neutral",
+        text: `Cannot ${ACTION_NAMES[action]} user in r/${otherSubreddit}: ${failureReason}`,
+    });
+    return false;
+}
+
+async function unbanInSubreddit(
+    context: Context,
+    item: Comment | Post,
+    subreddit: string,
+    triggeringSubreddit: string,
+): Promise<boolean> {
+    const {reddit, redis, ui} = context;
+    try {
+        if (!await canUndoInSubreddit(
+            {action: BanHammerAction.Unban, context, otherSubreddit: subreddit},
+            triggeringSubreddit,
+        )) {
+            return false;
+        }
+        const banned = await reddit.getBannedUsers({subredditName: subreddit, username: item.authorName}).all();
+        if (banned.length > 0) {
+            await reddit.unbanUser(item.authorName, subreddit);
+            console.log(`Unbanned from r/${subreddit}`);
+        } else {
+            ui.showToast({
+                appearance: "neutral",
+                text: `u/${item.authorName} is not banned from r/${subreddit}`,
+            });
+        }
+        await deleteUndoRecord(redis, item.authorId as string, {type: "ban", subreddit, actionedAt: 0});
+        return banned.length > 0;
+    } catch (e) {
+        console.error(`Error unbanning from r/${subreddit}: ${e}`);
+        ui.showToast({
+            appearance: "neutral",
+            text: `Error while unbanning from r/${subreddit}`,
+        });
+        return false;
+    }
+}
+
+async function modNoteExists({reddit}: Context, username: string, note: NoteRecord): Promise<boolean> {
+    const notes = await reddit.getModNotes({
+        filter: "NOTE",
+        limit: 100,
+        subreddit: note.subreddit,
+        user: username,
+    }).all();
+    // A full page may not be the whole history, so only a short one proves that the note is gone.
+    return notes.length >= 100 || notes.some(({id}) => id === note.noteId);
+}
+
+async function deleteRecordedModNote(
+    context: Context,
+    item: Comment | Post,
+    note: NoteRecord,
+    triggeringSubreddit: string,
+): Promise<boolean> {
+    const {reddit, redis, ui} = context;
+    try {
+        if (!await canUndoInSubreddit(
+            {action: BanHammerAction.DeleteModNote, context, otherSubreddit: note.subreddit},
+            triggeringSubreddit,
+        )) {
+            return false;
+        }
+        const deleted = await reddit.deleteModNote({
+            noteId: note.noteId,
+            subreddit: note.subreddit,
+            user: item.authorName,
+        });
+        if (!deleted && await modNoteExists(context, item.authorName, note)) {
+            throw new Error("Reddit did not delete the mod note");
+        }
+        console.log(`${deleted ? "Deleted" : "Already deleted"} mod note in r/${note.subreddit}`);
+        await deleteUndoRecord(redis, item.authorId as string, note);
+        if (!deleted) {
+            ui.showToast({
+                appearance: "neutral",
+                text: `Mod note in r/${note.subreddit} was already deleted`,
+            });
+        }
+        return deleted;
+    } catch (e) {
+        console.error(`Error deleting mod note in r/${note.subreddit}: ${e}`);
+        ui.showToast({
+            appearance: "neutral",
+            text: `Error deleting mod note in r/${note.subreddit}`,
+        });
+        return false;
+    }
+}
+
+async function undoFormOnSubmitHandler(event: FormOnSubmitEvent<JSONObject>, context: Context) {
+    const {reddit, redis, ui, userId} = context;
+    const subredditsToUnban = event.values.unbanUser
+        ? parseFormField(event.values.unbanSubreddits as string | undefined) as string[]
+        : [];
+    const noteIds = (
+        event.values.noteIds as string[] | null
+    ) || [];
+    if (subredditsToUnban.length === 0 && noteIds.length === 0) {
+        ui.showToast({
+            appearance: "neutral",
+            text: "Nothing to undo!",
+        });
+        return;
+    }
+    const {targetId, location} = JSON.parse(await redis.get(`${userId}_undo_context`) || "{}");
+    const item = await getUndoTarget(context, targetId, location);
+    if (!item.authorId) {
+        ui.showToast({
+            appearance: "neutral",
+            text: "This user's account has been deleted, so there is nothing to undo.",
+        });
+        return;
+    }
+    const triggeringSubreddit = (
+        await reddit.getCurrentSubreddit()
+    ).name;
+    // Only notes on record can be deleted, whatever IDs the form sends.
+    const notes = (
+        await loadUndoRecords(redis, item.authorId)
+    ).filter((record): record is NoteRecord => record.type === "note" && noteIds.includes(record.noteId));
+    const [unbanned, deleted] = await Promise.all([
+        Promise.all(subredditsToUnban.map(async (value) => {
+            const subreddit = await resolveSubreddit(context, value);
+            return subreddit !== "" && await unbanInSubreddit(context, item, subreddit, triggeringSubreddit);
+        })),
+        Promise.all(notes.map((note) => deleteRecordedModNote(context, item, note, triggeringSubreddit))),
+    ]);
+    const results: string[] = [];
+    if (subredditsToUnban.length > 0) {
+        const count = unbanned.filter(Boolean).length;
+        results.push(`Unbanned from ${count} subreddit${count === 1 ? "" : "s"}`);
+    }
+    if (noteIds.length > 0) {
+        const count = deleted.filter(Boolean).length;
+        results.push(`Deleted ${count} mod note${count === 1 ? "" : "s"}`);
+    }
+    ui.showToast({
+        appearance: unbanned.concat(deleted).some(Boolean) ? "success" : "neutral",
+        text: results.join(". "),
+    });
 }
 
 async function onModActionEventHandler(

@@ -100,6 +100,21 @@ selecting the context menu action, you will see a dialog box where you can confi
 - **Additional Mod Note Subreddits**: Additional subreddits to add a mod note in. If left blank, the mod note will only
   be added to the subreddit it was initiated in. One subreddit per line, case-insensitive.
 
+### Undoing Bans and Mod Notes
+
+Select 'Undo BanHammer' in the context menu of any post or comment by the user, in the subreddit the action was initiated
+in. The most recent BanHammer action is selected by default.
+
+- **Unban User?**: Toggle to unban the user from the subreddits listed.
+- **Unban Subreddits**: The subreddits to unban the user from. Defaults to the subreddits the user was banned from with
+  BanHammer, or to your default ban subreddits if no BanHammer ban is on record. One subreddit per line, case-insensitive.
+- **Mod Notes to Delete**: The mod notes to delete. Only notes added with BanHammer are listed. This is hidden if there
+  are none.
+
+The same permissions and allow/deny lists apply as when banning or adding mod notes. Mod notes added before this feature
+was available are not listed and must be deleted on Reddit. Unbanning lifts whatever ban is currently in place, even if
+it was changed after BanHammer banned the user.
+
 ## Known Issues
 
 - Default Mod Note Label is not set when actioning a user. This should be resolved in a future release of Devvit.
